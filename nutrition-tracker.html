@@ -157,8 +157,11 @@ td:first-child{font-weight:600;color:var(--mute)}
       <div><label class="f">Жиры, г</label><input id="gF" type="number" inputmode="numeric"></div>
       <div><label class="f">Углеводы, г</label><input id="gC" type="number" inputmode="numeric"></div>
     </div>
+    <div style="height:12px"></div><label class="f">Действуют с даты</label><input id="gD" type="date">
     <button class="btn pri" style="margin-top:14px" onclick="saveGoals()">Сохранить цели</button>
+    <div class="hint">Чтобы поменять цели за прошлый месяц, выбери дату начала и сохрани. Итоги считаются по целям, которые действовали в те дни.</div>
   </div>
+  <div class="card"><h3>История целей</h3><div id="gHist"></div></div>
 </section>
 </div>
 
@@ -234,7 +237,8 @@ const num=v=>{const n=parseFloat(String(v).replace(',','.'));return isFinite(n)?
 const sgn=n=>(n>0?'+':'')+r0(n);
 
 // --- состояние
-let meals=[],weights={},goals={kcal:2000,prot:100,fat:70,carb:200};
+let meals=[],weights={},goals={kcal:2000,prot:100,fat:70,carb:200},goalHist=[];
+function goalFor(d){if(!goalHist.length)return goals;let g=null;for(const h of goalHist){if(h.from<=d)g=h}return g||goalHist[0]}
 let curDate=todayStr(),loadedDay=todayStr(),range=7,editId=null,wk=false;
 
 function toast(t){const e=document.getElementById('toast');e.textContent=t;e.classList.add('show');setTimeout(()=>e.classList.remove('show'),2200)}
@@ -259,14 +263,15 @@ async function sbAll(path){
 async function load(){
   try{
     const c=JSON.parse(localStorage.getItem('kbzhu_v4')||'null');
-    if(c){meals=c.meals||[];weights=c.weights||{};goals=c.goals||goals;renderAll()}
+    if(c){meals=c.meals||[];weights=c.weights||{};goals=c.goals||goals;goalHist=c.goalHist||[];renderAll()}
   }catch(e){}
   try{
-    const [m,w,g]=await Promise.all([sbAll('meals?select=*&order=date.asc&order=created_at.asc'),sbAll('weights?select=*&order=date.asc'),sb('goals?select=*&id=eq.1')]);
+    const [m,w,g,gh]=await Promise.all([sbAll('meals?select=*&order=date.asc&order=created_at.asc'),sbAll('weights?select=*&order=date.asc'),sb('goals?select=*&id=eq.1'),sbAll('goal_history?select=*&order=from_date.asc').catch(()=>[])]);
+    goalHist=gh.map(x=>({from:x.from_date,kcal:num(x.kcal),prot:num(x.prot),fat:num(x.fat),carb:num(x.carb)}));
     meals=m.map(x=>({id:x.id,date:x.date,name:x.name||'',kcal:num(x.kcal),prot:num(x.prot),fat:num(x.fat),carb:num(x.carb),time:x.time||''}));
     weights={};w.forEach(x=>{weights[x.date]={weight:x.weight==null?null:num(x.weight),burned:num(x.burned),workout:!!x.workout}});
     if(g&&g[0])goals={kcal:num(g[0].kcal),prot:num(g[0].prot),fat:num(g[0].fat),carb:num(g[0].carb)};
-    try{localStorage.setItem('kbzhu_v4',JSON.stringify({meals,weights,goals}))}catch(e){}
+    try{localStorage.setItem('kbzhu_v4',JSON.stringify({meals,weights,goals,goalHist}))}catch(e){}
     showErr('');renderAll();
   }catch(e){showErr('Нет связи с базой: '+e.message)}
 }
@@ -278,15 +283,15 @@ function shiftDay(n){flushSave();curDate=addDays(curDate,n);renderDay()}
 function goToday(){curDate=todayStr();renderDay()}
 
 function renderDay(){
-  const d=parse(curDate),t=sum(dayMeals(curDate));
+  const G=goalFor(curDate),d=parse(curDate),t=sum(dayMeals(curDate));
   const isT=curDate===todayStr();
   document.getElementById('dayTitle').innerHTML=(isT?'Сегодня':d.getDate()+' '+MONS[d.getMonth()])+'<small>'+(isT?d.getDate()+' '+MONS[d.getMonth()]+', ':'')+DOW[d.getDay()]+'</small>';
   document.getElementById('hEaten').textContent=r0(t.kcal);
-  document.getElementById('hGoal').textContent='из '+r0(goals.kcal)+' ккал';
-  const left=goals.kcal-t.kcal;
+  document.getElementById('hGoal').textContent='из '+r0(G.kcal)+' ккал';
+  const left=G.kcal-t.kcal;
   document.getElementById('hLeft').textContent=left>=0?'Осталось '+r0(left)+' ккал':'Превышение '+r0(-left)+' ккал';
-  document.getElementById('hBar').style.width=Math.min(100,goals.kcal?t.kcal/goals.kcal*100:0)+'%';
-  const mc=[['Белки',t.prot,goals.prot],['Жиры',t.fat,goals.fat],['Углеводы',t.carb,goals.carb]];
+  document.getElementById('hBar').style.width=Math.min(100,G.kcal?t.kcal/G.kcal*100:0)+'%';
+  const mc=[['Белки',t.prot,G.prot],['Жиры',t.fat,G.fat],['Углеводы',t.carb,G.carb]];
   document.getElementById('hMac').innerHTML=mc.map(x=>'<div class="mac"><b>'+r0(x[1])+' г</b><span>'+x[0]+'</span><em>осталось '+r0(x[2]-x[1])+'</em></div>').join('');
   const ms=dayMeals(curDate);
   document.getElementById('mealList').innerHTML=ms.length?ms.map(m=>'<div class="meal" onclick="openMeal(\''+m.id+'\')"><div class="n"><b>'+esc(m.name||'Приём пищи')+'</b><span>Б '+r0(m.prot)+' · Ж '+r0(m.fat)+' · У '+r0(m.carb)+(m.time?' · '+esc(m.time):'')+'</span></div><div class="k">'+r0(m.kcal)+'<span>ккал</span></div><button onclick="event.stopPropagation();delMeal(\''+m.id+'\')" aria-label="удалить">'+ico('trash')+'</button></div>').join(''):'<div class="empty">Пока ничего нет</div>';
@@ -317,20 +322,29 @@ async function saveDay(manual){
     weights[day]={weight:row.weight,burned:row.burned,workout:row.workout};
     cache();showErr('');hint.textContent='Сохранено';if(manual)toast('Сохранено');
     renderHist();renderStats();renderMonths();
-  }catch(e){showErr('Не сохранилось: '+e.message);hint.textContent='Не сохранилось'}
+  }catch(e){
+    if(/workout/.test(e.message)){
+      try{
+        const r2={date:day,weight:row.weight,burned:row.burned};
+        await sb('weights?on_conflict=date',{method:'POST',headers:Object.assign({},H,{Prefer:'resolution=merge-duplicates,return=minimal'}),body:JSON.stringify(r2)});
+        const old=weights[day]||{};weights[day]={weight:row.weight,burned:row.burned,workout:!!old.workout};cache();
+        showErr('Вес и траты сохранены, тренировка нет: в базе нет колонки workout. Выполни SQL в Supabase.');hint.textContent='Частично сохранено';
+      }catch(e2){showErr('Не сохранилось: '+e2.message);hint.textContent='Не сохранилось'}
+    }else{showErr('Не сохранилось: '+e.message);hint.textContent='Не сохранилось'}
+  }
   saving=false;
   if(again){again=false;saveDay(false)}
 }
-function cache(){try{localStorage.setItem('kbzhu_v4',JSON.stringify({meals,weights,goals}))}catch(e){}}
+function cache(){try{localStorage.setItem('kbzhu_v4',JSON.stringify({meals,weights,goals,goalHist}))}catch(e){}}
 
 // --- приём пищи
 let rec=null;
 function openMeal(id){
   editId=id||null;
-  const m=id?meals.find(x=>x.id===id):null;
+  const G=goalFor(curDate);const m=id?meals.find(x=>x.id===id):null;
   document.getElementById('mTitle').textContent=m?'Изменить приём':'Новый приём';
-  const t=sum(dayMeals(curDate)),rem=goals.kcal-t.kcal;
-  document.getElementById('mSub').textContent='Осталось на день: '+r0(rem)+' ккал · Б '+r0(goals.prot-t.prot)+' · Ж '+r0(goals.fat-t.fat)+' · У '+r0(goals.carb-t.carb);
+  const t=sum(dayMeals(curDate)),rem=G.kcal-t.kcal;
+  document.getElementById('mSub').textContent='Осталось на день: '+r0(rem)+' ккал · Б '+r0(G.prot-t.prot)+' · Ж '+r0(G.fat-t.fat)+' · У '+r0(G.carb-t.carb);
   document.getElementById('mName').value=m?m.name:'';
   document.getElementById('mText').value='';
   document.getElementById('mK').value=m?m.kcal:'';
@@ -394,8 +408,8 @@ function stats(dates){
   const byDay={};
   meals.forEach(m=>{if(set.has(m.date)){const b=byDay[m.date]||(byDay[m.date]={kcal:0,prot:0,fat:0,carb:0});b.kcal+=m.kcal;b.prot+=m.prot;b.fat+=m.fat;b.carb+=m.carb}});
   const ed=Object.keys(byDay);
-  const S={days:ed.length,kcal:0,prot:0,fat:0,carb:0,burned:0,bDays:0,bal:0,balDays:0,wk:0,wSum:0,wN:0};
-  ed.forEach(d=>{const b=byDay[d];S.kcal+=b.kcal;S.prot+=b.prot;S.fat+=b.fat;S.carb+=b.carb});
+  const S={gp:0,gf:0,gc:0,days:ed.length,kcal:0,prot:0,fat:0,carb:0,burned:0,bDays:0,bal:0,balDays:0,wk:0,wSum:0,wN:0};
+  ed.forEach(d=>{const gg=goalFor(d);S.gp+=gg.prot;S.gf+=gg.fat;S.gc+=gg.carb;const b=byDay[d];S.kcal+=b.kcal;S.prot+=b.prot;S.fat+=b.fat;S.carb+=b.carb});
   dates.forEach(d=>{
     const w=weights[d];if(!w)return;
     if(w.burned>0){S.burned+=w.burned;S.bDays++;if(byDay[d]&&byDay[d].kcal>0){S.bal+=byDay[d].kcal-w.burned;S.balDays++}}
@@ -412,9 +426,9 @@ function statHtml(S){
    ['Калории, ккал',S.kcal,S.days,'',null],
    ['Потрачено, ккал',S.burned,S.bDays,'',null],
    ['Баланс, ккал',S.bal,S.balDays,'bal',null],
-   ['Белки, г',S.prot,S.days,'n',[goals.prot,10]],
-   ['Жиры, г',S.fat,S.days,'n',[goals.fat,5]],
-   ['Углеводы, г',S.carb,S.days,'n',[goals.carb,20]]];
+   ['Белки, г',S.prot,S.days,'n',[S.gp/Math.max(S.days,1),10]],
+   ['Жиры, г',S.fat,S.days,'n',[S.gf/Math.max(S.days,1),5]],
+   ['Углеводы, г',S.carb,S.days,'n',[S.gc/Math.max(S.days,1),20]]];
   const tr=rows.map(r=>{
     const has=r[2]>0,avg=has?r[1]/r[2]:null;
     let ca='',ct='',sa=has?r0(avg):'—',st=has?r0(r[1]):'—';
@@ -425,7 +439,7 @@ function statHtml(S){
   return '<div class="chips"><div class="chip">'+ico('plate')+S.days+' дн. с едой</div><div class="chip">'+ico('dumbbell')+'Тренировок: '+S.wk+'</div>'+(S.wN?'<div class="chip">'+ico('scale')+'Вес ср. '+r1(S.wSum/S.wN)+' кг</div>':'')+'</div>'+
   '<div class="card"><table><tr><th></th><th>В среднем</th><th>Всего</th></tr>'+tr+'</table></div>';
 }
-const NOTE='<div class="note">Средние считаются по дням, где есть записи. Баланс только по дням, где есть и еда, и траты. Белки, жиры и углеводы в среднем зелёные, если в пределах цели: белки ±10 г, жиры ±5 г, углеводы ±20 г.</div>';
+const NOTE='<div class="note">Средние считаются по дням, где есть записи. Баланс только по дням, где есть и еда, и траты. Белки, жиры и углеводы в среднем зелёные, если в пределах цели, которая действовала в эти дни: белки ±10 г, жиры ±5 г, углеводы ±20 г.</div>';
 function setRange(n){range=n;document.getElementById('sg7').classList.toggle('on',n===7);document.getElementById('sg30').classList.toggle('on',n===30);renderStats()}
 function renderStats(){
   const t=todayStr(),ds=[];for(let i=0;i<range;i++)ds.push(addDays(t,-i));
@@ -455,13 +469,34 @@ function renderHist(){
 }
 
 // --- цели
-function renderGoals(){gK.value=goals.kcal;gP.value=goals.prot;gF.value=goals.fat;gC.value=goals.carb}
+function renderGoals(){
+  const g=goalFor(todayStr());gK.value=g.kcal;gP.value=g.prot;gF.value=g.fat;gC.value=g.carb;
+  if(!gD.value)gD.value=todayStr();
+  document.getElementById('gHist').innerHTML=goalHist.length?goalHist.slice().reverse().map(h=>'<div class="meal" style="cursor:default"><div class="n"><b>'+(h.from<'2001'?'Раньше':h.from.split('-').reverse().join('.'))+'</b><span>'+r0(h.kcal)+' ккал · Б '+r0(h.prot)+' · Ж '+r0(h.fat)+' · У '+r0(h.carb)+'</span></div><button onclick="delGoal(\''+h.from+'\')" aria-label="удалить">'+ico('trash')+'</button></div>').join(''):'<div class="empty">Пока одни цели на все дни</div>';
+}
 async function saveGoals(){
-  const g={id:1,kcal:num(gK.value),prot:num(gP.value),fat:num(gF.value),carb:num(gC.value)};
+  const g={kcal:num(gK.value),prot:num(gP.value),fat:num(gF.value),carb:num(gC.value)};
+  const from=gD.value||todayStr();
+  const P=Object.assign({},H,{Prefer:'resolution=merge-duplicates,return=minimal'});
   try{
-    await sb('goals?on_conflict=id',{method:'POST',headers:Object.assign({},H,{Prefer:'resolution=merge-duplicates,return=minimal'}),body:JSON.stringify(g)});
-    goals={kcal:g.kcal,prot:g.prot,fat:g.fat,carb:g.carb};cache();showErr('');toast('Цели сохранены');renderAll();
-  }catch(e){showErr('Не сохранилось: '+e.message)}
+    if(!goalHist.length){
+      const b={from_date:'2000-01-01',kcal:goals.kcal,prot:goals.prot,fat:goals.fat,carb:goals.carb};
+      await sb('goal_history?on_conflict=from_date',{method:'POST',headers:P,body:JSON.stringify(b)});
+      goalHist.push({from:b.from_date,kcal:b.kcal,prot:b.prot,fat:b.fat,carb:b.carb});
+    }
+    await sb('goal_history?on_conflict=from_date',{method:'POST',headers:P,body:JSON.stringify(Object.assign({from_date:from},g))});
+    goalHist=goalHist.filter(h=>h.from!==from).concat([Object.assign({from},g)]).sort((a,b)=>a.from<b.from?-1:1);
+    const cur=goalFor(todayStr());
+    await sb('goals?on_conflict=id',{method:'POST',headers:P,body:JSON.stringify({id:1,kcal:cur.kcal,prot:cur.prot,fat:cur.fat,carb:cur.carb})});
+    goals={kcal:cur.kcal,prot:cur.prot,fat:cur.fat,carb:cur.carb};cache();showErr('');toast('Цели сохранены');renderAll();
+  }catch(e){showErr('Не сохранилось: '+e.message+(/goal_history/.test(e.message)?' (нужно выполнить SQL для таблицы goal_history)':''))}
+}
+async function delGoal(from){
+  if(!confirm('Удалить эту запись целей?'))return;
+  try{
+    await sb('goal_history?from_date=eq.'+encodeURIComponent(from),{method:'DELETE',headers:Object.assign({},H,{Prefer:'return=minimal'})});
+    goalHist=goalHist.filter(h=>h.from!==from);cache();renderAll();
+  }catch(e){showErr('Не удалилось: '+e.message)}
 }
 
 // --- навигация
