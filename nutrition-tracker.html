@@ -99,6 +99,7 @@ td:first-child{font-weight:600;color:var(--mute)}
 .toast{position:fixed;left:50%;bottom:100px;transform:translateX(-50%);background:var(--ink);color:#fff;padding:10px 16px;border-radius:30px;font-size:14px;font-weight:600;z-index:99;opacity:0;pointer-events:none;transition:.25s;max-width:90%}
 .toast.show{opacity:1}
 .err{background:#fbe9e4;color:var(--red);padding:10px 14px;border-radius:14px;margin-bottom:12px;font-size:13px;font-weight:600;display:none}
+.red{color:#b5553f}.grn{color:#4d8a63}
 .page{display:none}.page.on{display:block}
 </style>
 </head>
@@ -126,16 +127,16 @@ td:first-child{font-weight:600;color:var(--mute)}
   <div class="card">
     <h3>Вес и активность</h3>
     <div class="row">
-      <div><label class="f">Вес, кг</label><input id="wIn" type="number" inputmode="decimal" step="0.1" placeholder="—" oninput="updBal()"></div>
-      <div><label class="f">Потрачено, ккал</label><input id="bIn" type="number" inputmode="numeric" placeholder="—" oninput="updBal()"></div>
+      <div><label class="f">Вес, кг</label><input id="wIn" type="number" inputmode="decimal" step="0.1" placeholder="—" oninput="updBal();queueSave()"></div>
+      <div><label class="f">Потрачено, ккал</label><input id="bIn" type="number" inputmode="numeric" placeholder="—" oninput="updBal();queueSave()"></div>
     </div>
     <div class="sw" id="wkSw" onclick="toggleWk()">
       <div class="l"><svg class="i" data-icon="dumbbell"></svg>Была тренировка</div>
       <div class="tg"></div>
     </div>
     <div class="bal"><span>Баланс (съедено − потрачено)</span><b id="balV">—</b></div>
-    <button class="btn pri" id="saveDay" onclick="saveDay()"><svg class="i" data-icon="check"></svg>Сохранить день</button>
-    <div class="hint">Сохраняет вес, траты и тренировку. Приёмы пищи сохраняются сразу.</div>
+    <button class="btn pri" id="saveDay" onclick="saveDay(true)"><svg class="i" data-icon="check"></svg>Сохранить</button>
+    <div class="hint" id="saveHint">Вес, траты и тренировка сохраняются сами. Приёмы пищи тоже.</div>
   </div>
 </section>
 
@@ -273,7 +274,7 @@ async function load(){
 // --- день
 function dayMeals(d){return meals.filter(m=>m.date===d)}
 function sum(list){return list.reduce((a,m)=>({kcal:a.kcal+m.kcal,prot:a.prot+m.prot,fat:a.fat+m.fat,carb:a.carb+m.carb}),{kcal:0,prot:0,fat:0,carb:0})}
-function shiftDay(n){curDate=addDays(curDate,n);renderDay()}
+function shiftDay(n){flushSave();curDate=addDays(curDate,n);renderDay()}
 function goToday(){curDate=todayStr();renderDay()}
 
 function renderDay(){
@@ -293,24 +294,32 @@ function renderDay(){
   document.getElementById('wIn').value=w.weight!=null?w.weight:'';
   document.getElementById('bIn').value=w.burned?w.burned:'';
   wk=!!w.workout;document.getElementById('wkSw').classList.toggle('on',wk);
-  updBal();
+  updBal();document.getElementById('saveHint').textContent='Вес, траты и тренировка сохраняются сами. Приёмы пищи тоже.';
 }
 function updBal(){
   const e=sum(dayMeals(curDate)).kcal,b=num(document.getElementById('bIn').value);
-  document.getElementById('balV').textContent=(e>0&&b>0)?sgn(e-b)+' ккал':'—';
+  const bv=document.getElementById('balV'),ok=e>0&&b>0;bv.textContent=ok?sgn(e-b)+' ккал':'—';bv.className=ok?(e-b>0?'red':e-b<0?'grn':''):'';
 }
-function toggleWk(){wk=!wk;document.getElementById('wkSw').classList.toggle('on',wk)}
+function toggleWk(){wk=!wk;document.getElementById('wkSw').classList.toggle('on',wk);saveDay(false)}
 
-async function saveDay(){
-  const btn=document.getElementById('saveDay'),wv=document.getElementById('wIn').value.trim(),bv=document.getElementById('bIn').value.trim();
-  const row={date:curDate,weight:wv?num(wv):null,burned:bv?num(bv):0,workout:wk};
-  btn.disabled=true;
+let saveTimer=null,saving=false,again=false;
+function queueSave(){clearTimeout(saveTimer);document.getElementById('saveHint').textContent='Сохраняю…';saveTimer=setTimeout(()=>saveDay(false),700)}
+function flushSave(){if(saveTimer){clearTimeout(saveTimer);saveDay(false)}}
+async function saveDay(manual){
+  clearTimeout(saveTimer);saveTimer=null;
+  if(saving){again=true;return}
+  const day=curDate,hint=document.getElementById('saveHint');
+  const wv=document.getElementById('wIn').value.trim(),bv=document.getElementById('bIn').value.trim();
+  const row={date:day,weight:wv?num(wv):null,burned:bv?num(bv):0,workout:wk};
+  saving=true;
   try{
     await sb('weights?on_conflict=date',{method:'POST',headers:Object.assign({},H,{Prefer:'resolution=merge-duplicates,return=minimal'}),body:JSON.stringify(row)});
-    weights[curDate]={weight:row.weight,burned:row.burned,workout:row.workout};
-    cache();showErr('');toast('День сохранён');renderAll();
-  }catch(e){showErr('Не сохранилось: '+e.message)}
-  btn.disabled=false;
+    weights[day]={weight:row.weight,burned:row.burned,workout:row.workout};
+    cache();showErr('');hint.textContent='Сохранено';if(manual)toast('Сохранено');
+    renderHist();renderStats();renderMonths();
+  }catch(e){showErr('Не сохранилось: '+e.message);hint.textContent='Не сохранилось'}
+  saving=false;
+  if(again){again=false;saveDay(false)}
 }
 function cache(){try{localStorage.setItem('kbzhu_v4',JSON.stringify({meals,weights,goals}))}catch(e){}}
 
@@ -397,12 +406,26 @@ function stats(dates){
 }
 function statHtml(S){
   if(!S.days&&!S.bDays&&!S.wk&&!S.wN)return '<div class="card"><div class="empty">Нет данных за этот период</div></div>';
-  const av=(t,n)=>n?r0(t/n):'—';
-  const rows=[['Калории, ккал',S.kcal,av(S.kcal,S.days),S.days],['Потрачено, ккал',S.burned,av(S.burned,S.bDays),S.bDays],['Баланс, ккал',S.bal,av(S.bal,S.balDays),S.balDays],['Белки, г',S.prot,av(S.prot,S.days),S.days],['Жиры, г',S.fat,av(S.fat,S.days),S.days],['Углеводы, г',S.carb,av(S.carb,S.days),S.days]];
+  const bc=v=>v>0?'red':(v<0?'grn':'');
+  const nc=(v,g,t)=>Math.abs(v-g)<=t?'grn':'red';
+  const rows=[
+   ['Калории, ккал',S.kcal,S.days,'',null],
+   ['Потрачено, ккал',S.burned,S.bDays,'',null],
+   ['Баланс, ккал',S.bal,S.balDays,'bal',null],
+   ['Белки, г',S.prot,S.days,'n',[goals.prot,10]],
+   ['Жиры, г',S.fat,S.days,'n',[goals.fat,5]],
+   ['Углеводы, г',S.carb,S.days,'n',[goals.carb,20]]];
+  const tr=rows.map(r=>{
+    const has=r[2]>0,avg=has?r[1]/r[2]:null;
+    let ca='',ct='',sa=has?r0(avg):'—',st=has?r0(r[1]):'—';
+    if(r[3]==='bal'){if(has){ca=bc(avg);ct=bc(r[1]);sa=sgn(avg);st=sgn(r[1])}}
+    if(r[3]==='n'&&has)ca=nc(avg,r[4][0],r[4][1]);
+    return '<tr><td>'+r[0]+'</td><td class="'+ca+'">'+sa+'</td><td class="'+ct+'">'+st+'</td></tr>';
+  }).join('');
   return '<div class="chips"><div class="chip">'+ico('plate')+S.days+' дн. с едой</div><div class="chip">'+ico('dumbbell')+'Тренировок: '+S.wk+'</div>'+(S.wN?'<div class="chip">'+ico('scale')+'Вес ср. '+r1(S.wSum/S.wN)+' кг</div>':'')+'</div>'+
-  '<div class="card"><table><tr><th></th><th>Всего</th><th>В среднем</th></tr>'+rows.map(r=>'<tr><td>'+r[0]+'</td><td>'+(r[3]?(r[0].startsWith('Баланс')?sgn(r[1]):r0(r[1])):'—')+'</td><td>'+(r[0].startsWith('Баланс')&&r[2]!=='—'?sgn(r[1]/r[3]):r[2])+'</td></tr>').join('')+'</table></div>';
+  '<div class="card"><table><tr><th></th><th>В среднем</th><th>Всего</th></tr>'+tr+'</table></div>';
 }
-const NOTE='<div class="note">Средние считаются по дням, где есть записи. Баланс только по дням, где есть и еда, и траты.</div>';
+const NOTE='<div class="note">Средние считаются по дням, где есть записи. Баланс только по дням, где есть и еда, и траты. Белки, жиры и углеводы в среднем зелёные, если в пределах цели: белки ±10 г, жиры ±5 г, углеводы ±20 г.</div>';
 function setRange(n){range=n;document.getElementById('sg7').classList.toggle('on',n===7);document.getElementById('sg30').classList.toggle('on',n===30);renderStats()}
 function renderStats(){
   const t=todayStr(),ds=[];for(let i=0;i<range;i++)ds.push(addDays(t,-i));
@@ -426,7 +449,7 @@ function renderHist(){
     const l2=[];
     if(w.weight!=null)l2.push('вес '+w.weight+' кг');
     if(w.burned>0)l2.push('потрачено '+r0(w.burned));
-    if(w.burned>0&&t.kcal>0)l2.push('баланс '+sgn(t.kcal-w.burned));
+    if(w.burned>0&&t.kcal>0){const bb=t.kcal-w.burned;l2.push('баланс <b class="'+(bb>0?'red':bb<0?'grn':'')+'">'+sgn(bb)+'</b>')}
     return '<div class="hrow" onclick="curDate=\''+d+'\';go(\'day\')"><div class="dt"><b>'+dt.getDate()+'</b><span>'+MONS[dt.getMonth()]+' '+String(dt.getFullYear()).slice(2)+'</span></div><div class="bd">'+(parts.join('')||'<span>без еды</span>')+(w.workout?'<span class="badge">'+ico('dumbbell')+'тренировка</span>':'')+(l2.length?'<br>'+l2.join(' · '):'')+'</div></div>';
   }).join('');
 }
@@ -442,14 +465,16 @@ async function saveGoals(){
 }
 
 // --- навигация
-function go(p){
+function go(p){flushSave();
   document.querySelectorAll('.page').forEach(x=>x.classList.toggle('on',x.id==='p-'+p));
   document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.p===p));
   window.scrollTo(0,0);renderAll();
 }
 document.getElementById('nav').addEventListener('click',e=>{const b=e.target.closest('button');if(b)go(b.dataset.p)});
 function renderAll(){renderDay();renderHist();renderStats();renderMonths();if(!document.activeElement||!/INPUT/.test(document.activeElement.tagName))renderGoals()}
+window.addEventListener('pagehide',flushSave);
 document.addEventListener('visibilitychange',()=>{
+  if(document.visibilityState==='hidden'){flushSave();return}
   if(document.visibilityState!=='visible')return;
   if(loadedDay!==todayStr()){if(curDate===loadedDay)curDate=todayStr();loadedDay=todayStr()}
   load();
